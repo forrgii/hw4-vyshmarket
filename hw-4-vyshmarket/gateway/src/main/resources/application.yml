@@ -1,0 +1,18 @@
+server:
+  port: ${PORT:8080}
+  max-http-request-header-size: 16KB
+spring:
+  application:
+    name: api-gateway
+app:
+  orders-url: ${APP_ORDERS_URL:http://localhost:8081}
+  payments-url: ${APP_PAYMENTS_URL:http://localhost:8082}
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health

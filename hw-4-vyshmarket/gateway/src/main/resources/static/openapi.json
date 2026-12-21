@@ -1,0 +1,916 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "ВышМаркет API Gateway",
+    "version": "1.0.0",
+    "description": "Gateway маршрутизирует HTTP-запросы и передаёт X-User-Id; операции со счетами выполняет Payments, с заказами — Orders. X-User-Id — обязательный UUID владельца на каждом бизнес-запросе. Все денежные значения в RUB. HTTP 202 означает, что заказ со статусом NEW и событие Outbox сохранены. Это не подтверждение оплаты. Получайте GET /orders/{id}, пока статус не станет FINISHED или CANCELLED. При недоступном брокере заказ может оставаться NEW до восстановления доставки. RabbitMQ доставляет сообщения как минимум один раз. Outbox, Inbox и идемпотентная обработка по orderId обеспечивают effectively exactly once для бизнес-эффекта: повторная доставка одного заказа не списывает деньги повторно. Новый POST /orders создаёт новый orderId и новый самостоятельный заказ."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Gateway Docker Compose по умолчанию"
+    }
+  ],
+  "security": [],
+  "tags": [
+    {
+      "name": "Счета"
+    },
+    {
+      "name": "Заказы"
+    },
+    {
+      "name": "Состояние"
+    }
+  ],
+  "paths": {
+    "/accounts": {
+      "post": {
+        "operationId": "createAccount",
+        "tags": [
+          "Счета"
+        ],
+        "summary": "Создать единственный счёт пользователя",
+        "description": "Тело запроса не требуется. Новый счёт имеет нулевой баланс RUB.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Счёт создан с нулевым балансом.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                },
+                "examples": {
+                  "example": {
+                    "$ref": "#/components/examples/AccountCreated"
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/AccountExists"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/accounts/topups": {
+      "post": {
+        "operationId": "topUpAccount",
+        "tags": [
+          "Счета"
+        ],
+        "summary": "Пополнить существующий счёт",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "description": "Пополнение прибавляет amount к балансу в локальной транзакции Payments. Повторный POST является новым пополнением.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TopUpRequest"
+              },
+              "example": {
+                "amount": 100
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Баланс после пополнения.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                },
+                "examples": {
+                  "example": {
+                    "$ref": "#/components/examples/AccountToppedUp"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/AccountNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/BalanceOverflow"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/accounts/balance": {
+      "get": {
+        "operationId": "getBalance",
+        "tags": [
+          "Счета"
+        ],
+        "summary": "Получить текущий баланс",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Текущее состояние счёта.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountView"
+                },
+                "examples": {
+                  "example": {
+                    "$ref": "#/components/examples/AccountAfterPayment"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/AccountNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "operationId": "createOrder",
+        "tags": [
+          "Заказы"
+        ],
+        "summary": "Создать заказ и асинхронно инициировать оплату",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "description": "HTTP 202 означает, что заказ со статусом NEW и событие Outbox сохранены. Это не подтверждение оплаты. Получайте GET /orders/{id}, пока статус не станет FINISHED или CANCELLED. При недоступном брокере заказ может оставаться NEW до восстановления доставки. Наличие счёта и достаточность средств проверяются асинхронно Payments. RabbitMQ доставляет сообщения как минимум один раз. Outbox, Inbox и идемпотентная обработка по orderId обеспечивают effectively exactly once для бизнес-эффекта: повторная доставка одного заказа не списывает деньги повторно. Новый POST /orders создаёт новый orderId и новый самостоятельный заказ.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrderRequest"
+              },
+              "example": {
+                "amount": 30,
+                "description": "Набор тетрадей"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Заказ сохранён в NEW. Оплата ещё не подтверждена.",
+            "headers": {
+              "Location": {
+                "description": "Относительный URL чтения заказа.",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/orders/11111111-1111-4111-8111-111111111111"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderView"
+                },
+                "examples": {
+                  "new": {
+                    "$ref": "#/components/examples/OrderNew"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listOrders",
+        "tags": [
+          "Заказы"
+        ],
+        "summary": "Получить заказы текущего пользователя",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "description": "Возвращается JSON-массив всех собственных заказов; при отсутствии заказов — []. Счёт Payments для чтения списка не требуется.",
+        "responses": {
+          "200": {
+            "description": "Только заказы владельца из X-User-Id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrderView"
+                  }
+                },
+                "example": [
+                  {
+                    "id": "11111111-1111-4111-8111-111111111111",
+                    "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "amount": 30,
+                    "description": "Набор тетрадей",
+                    "status": "FINISHED",
+                    "paymentReason": "PAID",
+                    "createdAt": "2026-12-20T13:00:00Z",
+                    "updatedAt": "2026-12-20T13:00:02Z"
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/orders/{id}": {
+      "get": {
+        "operationId": "getOrder",
+        "tags": [
+          "Заказы"
+        ],
+        "summary": "Получить собственный заказ и результат оплаты",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "UUID заказа.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+            }
+          }
+        ],
+        "description": "HTTP 202 означает, что заказ со статусом NEW и событие Outbox сохранены. Это не подтверждение оплаты. Получайте GET /orders/{id}, пока статус не станет FINISHED или CANCELLED. При недоступном брокере заказ может оставаться NEW до восстановления доставки. Чужой заказ скрывается тем же 404, что и несуществующий.",
+        "responses": {
+          "200": {
+            "description": "Текущее состояние заказа.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderView"
+                },
+                "examples": {
+                  "new": {
+                    "$ref": "#/components/examples/OrderNew"
+                  },
+                  "paid": {
+                    "$ref": "#/components/examples/OrderPaid"
+                  },
+                  "insufficientFunds": {
+                    "$ref": "#/components/examples/OrderInsufficientFunds"
+                  },
+                  "accountMissing": {
+                    "$ref": "#/components/examples/OrderAccountMissing"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/OrderNotFound"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/actuator/health/liveness": {
+      "get": {
+        "operationId": "getGatewayLiveness",
+        "tags": [
+          "Состояние"
+        ],
+        "summary": "Проверить liveness процесса Gateway",
+        "description": "Заголовок X-User-Id не нужен. Liveness не проверяет доступность PostgreSQL, брокера и бизнес-сервисов.",
+        "responses": {
+          "200": {
+            "description": "Процесс работает.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                },
+                "example": {
+                  "status": "UP"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Actuator сообщает о проблеме процесса; это формат Health, а не ApiError.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                },
+                "example": {
+                  "status": "DOWN"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "UserId": {
+        "name": "X-User-Id",
+        "in": "header",
+        "required": true,
+        "description": "UUID пользователя, которому принадлежат счёт и заказы.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      }
+    },
+    "schemas": {
+      "Amount": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 999999999.99,
+        "multipleOf": 0.01,
+        "description": "Положительная сумма в RUB с точностью до копейки; округление не выполняется.",
+        "example": 30
+      },
+      "AccountView": {
+        "type": "object",
+        "required": [
+          "userId",
+          "balance",
+          "currency",
+          "createdAt"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "description": "Владелец счёта."
+          },
+          "balance": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 999999999.99,
+            "multipleOf": 0.01,
+            "description": "Баланс в RUB, хранится в целых копейках.",
+            "example": 70
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "RUB"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TopUpRequest": {
+        "type": "object",
+        "required": [
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Amount"
+          }
+        }
+      },
+      "CreateOrderRequest": {
+        "type": "object",
+        "required": [
+          "amount",
+          "description"
+        ],
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^(?!\\s*$)[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+            "example": "Набор тетрадей",
+            "description": "Описание от 1 до 240 символов без управляющих символов; пробелы по краям удаляются."
+          }
+        }
+      },
+      "OrderStatus": {
+        "type": "string",
+        "enum": [
+          "NEW",
+          "FINISHED",
+          "CANCELLED"
+        ],
+        "description": "NEW — оплата ожидается; FINISHED — оплачено; CANCELLED — отказ оплаты."
+      },
+      "OrderView": {
+        "type": "object",
+        "required": [
+          "id",
+          "userId",
+          "amount",
+          "description",
+          "status",
+          "paymentReason",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "description": "Идентификатор заказа и ключ идемпотентности обработки оплаты."
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "description": "Владелец заказа."
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^(?!\\s*$)[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+            "example": "Набор тетрадей",
+            "description": "Описание от 1 до 240 символов без управляющих символов; пробелы по краям удаляются."
+          },
+          "status": {
+            "$ref": "#/components/schemas/OrderStatus"
+          },
+          "paymentReason": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null,
+              "PAID",
+              "ACCOUNT_NOT_FOUND",
+              "INSUFFICIENT_FUNDS"
+            ],
+            "description": "null для NEW; PAID для FINISHED; ACCOUNT_NOT_FOUND или INSUFFICIENT_FUNDS для CANCELLED."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "timestamp"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Машиночитаемый код ошибки."
+          },
+          "message": {
+            "type": "string",
+            "description": "Пояснение ошибки."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "UP",
+            "description": "Локальный статус Spring Boot Actuator."
+          }
+        }
+      }
+    },
+    "responses": {
+      "InvalidRequest": {
+        "description": "Неверный или отсутствующий X-User-Id, некорректный UUID, JSON, сумма либо описание. В Payments для суммы используется INVALID_AMOUNT.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/InvalidRequest"
+              },
+              "amount": {
+                "$ref": "#/components/examples/InvalidAmount"
+              }
+            }
+          }
+        }
+      },
+      "AccountNotFound": {
+        "description": "У пользователя нет счёта.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/AccountNotFound"
+              }
+            }
+          }
+        }
+      },
+      "OrderNotFound": {
+        "description": "Заказ не существует либо принадлежит другому пользователю. В обоих случаях возвращается 404 ORDER_NOT_FOUND.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/OrderNotFound"
+              }
+            }
+          }
+        }
+      },
+      "AccountExists": {
+        "description": "Счёт данного пользователя уже существует; второй счёт не создаётся.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/AccountExists"
+              }
+            }
+          }
+        }
+      },
+      "BalanceOverflow": {
+        "description": "Пополнение превысит максимально допустимый баланс 999999999.99 RUB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/BalanceOverflow"
+              }
+            }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "Целевой сервис или его PostgreSQL временно недоступны. Коды SERVICE_UNAVAILABLE либо DATABASE_UNAVAILABLE.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/ServiceUnavailable"
+              },
+              "database": {
+                "$ref": "#/components/examples/DatabaseUnavailable"
+              }
+            }
+          }
+        }
+      },
+      "GatewayTimeout": {
+        "description": "Gateway не дождался ответа целевого сервиса.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/GatewayTimeout"
+              }
+            }
+          }
+        }
+      },
+      "BadGateway": {
+        "description": "Gateway не смог получить корректный ответ целевого сервиса.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/BadGateway"
+              }
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Непредвиденная внутренняя ошибка сервиса.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "examples": {
+              "error": {
+                "$ref": "#/components/examples/InternalError"
+              }
+            }
+          }
+        }
+      }
+    },
+    "examples": {
+      "AccountCreated": {
+        "value": {
+          "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "balance": 0,
+          "currency": "RUB",
+          "createdAt": "2026-12-20T13:00:00Z"
+        }
+      },
+      "AccountToppedUp": {
+        "value": {
+          "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "balance": 100,
+          "currency": "RUB",
+          "createdAt": "2026-12-20T13:00:00Z"
+        }
+      },
+      "AccountAfterPayment": {
+        "value": {
+          "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "balance": 70,
+          "currency": "RUB",
+          "createdAt": "2026-12-20T13:00:00Z"
+        }
+      },
+      "OrderNew": {
+        "value": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "amount": 30,
+          "description": "Набор тетрадей",
+          "status": "NEW",
+          "paymentReason": null,
+          "createdAt": "2026-12-20T13:00:00Z",
+          "updatedAt": "2026-12-20T13:00:00Z"
+        }
+      },
+      "OrderPaid": {
+        "value": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "userId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "amount": 30,
+          "description": "Набор тетрадей",
+          "status": "FINISHED",
+          "paymentReason": "PAID",
+          "createdAt": "2026-12-20T13:00:00Z",
+          "updatedAt": "2026-12-20T13:00:02Z"
+        }
+      },
+      "OrderInsufficientFunds": {
+        "value": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "userId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "amount": 10,
+          "description": "Недостаточно средств",
+          "status": "CANCELLED",
+          "paymentReason": "INSUFFICIENT_FUNDS",
+          "createdAt": "2026-12-20T13:00:00Z",
+          "updatedAt": "2026-12-20T13:00:02Z"
+        }
+      },
+      "OrderAccountMissing": {
+        "value": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "userId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "amount": 10,
+          "description": "Счёт не создан",
+          "status": "CANCELLED",
+          "paymentReason": "ACCOUNT_NOT_FOUND",
+          "createdAt": "2026-12-20T13:00:00Z",
+          "updatedAt": "2026-12-20T13:00:02Z"
+        }
+      },
+      "InvalidRequest": {
+        "value": {
+          "code": "INVALID_REQUEST",
+          "message": "Требуются X-User-Id с UUID и корректное JSON-тело запроса.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "InvalidAmount": {
+        "value": {
+          "code": "INVALID_AMOUNT",
+          "message": "Укажите сумму в рублях с точностью до копейки.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "AccountNotFound": {
+        "value": {
+          "code": "ACCOUNT_NOT_FOUND",
+          "message": "Счёт пользователя не найден.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "OrderNotFound": {
+        "value": {
+          "code": "ORDER_NOT_FOUND",
+          "message": "Заказ не найден.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "AccountExists": {
+        "value": {
+          "code": "ACCOUNT_EXISTS",
+          "message": "Счёт пользователя уже существует.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "BalanceOverflow": {
+        "value": {
+          "code": "BALANCE_OVERFLOW",
+          "message": "Пополнение превышает допустимый баланс.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "ServiceUnavailable": {
+        "value": {
+          "code": "SERVICE_UNAVAILABLE",
+          "message": "Сервис временно недоступен.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "DatabaseUnavailable": {
+        "value": {
+          "code": "DATABASE_UNAVAILABLE",
+          "message": "Хранилище сервиса временно недоступно.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "GatewayTimeout": {
+        "value": {
+          "code": "SERVICE_TIMEOUT",
+          "message": "Сервис не ответил за отведённое время.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "BadGateway": {
+        "value": {
+          "code": "BAD_GATEWAY",
+          "message": "Не удалось получить ответ сервиса.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      },
+      "InternalError": {
+        "value": {
+          "code": "INTERNAL_ERROR",
+          "message": "Не удалось обработать запрос.",
+          "timestamp": "2026-12-20T13:00:00Z"
+        }
+      }
+    }
+  }
+}

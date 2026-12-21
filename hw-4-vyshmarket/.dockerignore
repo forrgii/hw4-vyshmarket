@@ -1,0 +1,13 @@
+.tools
+.verification
+.git
+.idea
+**/target
+**/dist
+dist
+**/*.iml
+**/.DS_Store
+**/Thumbs.db
+**/*.log
+.env
+*.zip

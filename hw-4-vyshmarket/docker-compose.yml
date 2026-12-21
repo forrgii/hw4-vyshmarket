@@ -1,0 +1,156 @@
+name: vyshmarket
+
+services:
+  orders-db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: ${MARKET_USER:-market}
+      POSTGRES_PASSWORD: ${MARKET_PASSWORD:-market-local}
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=60"]
+    volumes:
+      - orders-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 256m
+    stop_grace_period: 30s
+
+  payments-db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: ${MARKET_USER:-market}
+      POSTGRES_PASSWORD: ${MARKET_PASSWORD:-market-local}
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=60"]
+    volumes:
+      - payments-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 256m
+    stop_grace_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:4-management@sha256:55a4d0c7057da93a9888eaba861745a673c863b6fd161e2bb01f0de4802c1df5
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+      RABBITMQ_DEFAULT_USER: ${MARKET_USER:-market}
+      RABBITMQ_DEFAULT_PASS: ${MARKET_PASSWORD:-market-local}
+    ports:
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    expose:
+      - "5672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 30s
+
+  orders:
+    build:
+      context: .
+      dockerfile: orders-service/Dockerfile
+    environment:
+      SERVER_PORT: "8081"
+      APP_DATASOURCE_URL: jdbc:postgresql://orders-db:5432/orders
+      APP_DATASOURCE_USER: ${MARKET_USER:-market}
+      APP_DATASOURCE_PASS: ${MARKET_PASSWORD:-market-local}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: ${MARKET_USER:-market}
+      SPRING_RABBITMQ_PASSWORD: ${MARKET_PASSWORD:-market-local}
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+    expose:
+      - "8081"
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/app/healthcheck", "HealthCheck", "8081", "/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 30s
+
+  payments:
+    build:
+      context: .
+      dockerfile: payments-service/Dockerfile
+    environment:
+      SERVER_PORT: "8082"
+      APP_DATASOURCE_URL: jdbc:postgresql://payments-db:5432/payments
+      APP_DATASOURCE_USER: ${MARKET_USER:-market}
+      APP_DATASOURCE_PASS: ${MARKET_PASSWORD:-market-local}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: ${MARKET_USER:-market}
+      SPRING_RABBITMQ_PASSWORD: ${MARKET_PASSWORD:-market-local}
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+    expose:
+      - "8082"
+    depends_on:
+      payments-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/app/healthcheck", "HealthCheck", "8082", "/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 30s
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    environment:
+      SERVER_PORT: "8080"
+      APP_ORDERS_URL: http://orders:8081
+      APP_PAYMENTS_URL: http://payments:8082
+      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      orders:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/app/healthcheck", "HealthCheck", "8080", "/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    restart: unless-stopped
+    mem_limit: 512m
+    stop_grace_period: 30s
+
+volumes:
+  orders-db-data:
+  payments-db-data:
+  rabbitmq-data:

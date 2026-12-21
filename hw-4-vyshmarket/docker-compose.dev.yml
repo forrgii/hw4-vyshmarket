@@ -1,0 +1,12 @@
+services:
+  orders-db:
+    ports:
+      - "127.0.0.1:${ORDERS_DB_PORT:-5433}:5432"
+
+  payments-db:
+    ports:
+      - "127.0.0.1:${PAYMENTS_DB_PORT:-5434}:5432"
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"

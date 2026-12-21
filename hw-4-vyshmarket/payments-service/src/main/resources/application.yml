@@ -1,0 +1,39 @@
+server:
+  port: 8082
+spring:
+  application:
+    name: payments-service
+  datasource:
+    url: ${APP_DATASOURCE_URL:jdbc:postgresql://localhost:5434/payments}
+    username: ${APP_DATASOURCE_USER:market}
+    password: ${APP_DATASOURCE_PASS:market-local}
+    hikari:
+      connection-timeout: 3000
+      validation-timeout: 1000
+  flyway:
+    enabled: true
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: market
+    password: market-local
+    listener:
+      simple:
+        default-requeue-rejected: true
+  task:
+    scheduling:
+      pool:
+        size: 2
+app:
+  inbox:
+    enabled: ${INBOX_ENABLED:true}
+    delay: 300
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health,info

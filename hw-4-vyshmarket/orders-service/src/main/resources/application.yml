@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: orders-service
+  datasource:
+    url: ${APP_DATASOURCE_URL:jdbc:postgresql://localhost:5433/orders}
+    username: ${APP_DATASOURCE_USER:market}
+    password: ${APP_DATASOURCE_PASS:market-local}
+    hikari:
+      connection-timeout: 3000
+      validation-timeout: 1000
+  flyway:
+    enabled: true
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: market
+    password: market-local
+    connection-timeout: 3s
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: true
+        prefetch: 20
+  task:
+    scheduling:
+      pool:
+        size: 2
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+server:
+  port: 8081
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
